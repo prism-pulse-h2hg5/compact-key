@@ -1,0 +1,5 @@
+{
+  "name": "compact-key",
+  "owner": { "name": "prism-pulse-h2hg5" },
+  "plugins": [{ "name": "compact-key", "source": "./" }]
+}
