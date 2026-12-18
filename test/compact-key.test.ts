@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 const PRESS = 'mcp__compact-key__press'
 const METER = 'mcp__compact-key__meter'
 
-async function setup(on: On, $: any, percent: number | undefined) {
+async function setup(on: On, $: any, percent: number | undefined, interactive = true) {
   const clock = mock.clock(on)
   const session = mock.session(on)
   const state = {
@@ -16,6 +16,7 @@ async function setup(on: On, $: any, percent: number | undefined) {
     rejectFirst: false,
     usedReject: false,
     alwaysReject: false,
+    commandCalls: [] as Array<[string, string]>,
   }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.state', (_, e) => ({ status: e.status }))
@@ -29,6 +30,10 @@ async function setup(on: On, $: any, percent: number | undefined) {
     }
     return { value: { context } } as any
   })
+  on('command.run', (_, e: any) => {
+    state.commandCalls.push([e.command, e.args])
+    return { text: '' } as any
+  })
   on('session.compact', (_, e) => {
     state.compactCalls.push(e.instructions)
     if (state.alwaysReject || (state.rejectFirst && !state.usedReject)) {
@@ -37,7 +42,7 @@ async function setup(on: On, $: any, percent: number | undefined) {
     }
     return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } as any
   })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: interactive })
   return { clock, session, state }
 }
 
@@ -174,4 +179,18 @@ test('1M window: measures toward the auto-compact line, not the window', async (
   await idle($, clock)
   expect(JSON.stringify(session.appended()[0])).toContain('自动压缩线的 75%')
   expect(state.compactCalls.length).toBe(1)
+})
+
+test('headless session: a pressed key runs /compact with keep instead', async ($, on) => {
+  const { clock, state } = await setup(on, $, 10, false)
+  await $.tool.call({ tool: PRESS, keep: '记住计划' } as any)
+  await idle($, clock)
+  await clock.settle()
+  expect(state.commandCalls).toEqual([['compact', '记住计划']])
+  const m = await $.tool.call({ tool: METER } as any)
+  expect(JSON.stringify(m)).not.toContain('拒绝')
+  // The key is used up: the next pause compacts nothing.
+  await idle($, clock)
+  await clock.advance(70000)
+  expect(state.commandCalls.length).toBe(1)
 })

@@ -39,7 +39,15 @@ type Gate = {
   // rests until some compaction succeeds, so a broken state never loops.
   gaveUp: boolean
   timer?: { cancel: () => void }
+  // Why the engine last refused a compaction, for meter to report.
+  lastRefusal?: string
+  // A headless (SDK) session, as in the cloud, refuses $.session.compact:
+  // there compaction runs as a /compact command, so the plugin runs one.
+  // Known at session.start; a refusal that names it also switches.
+  headless: boolean
 }
+
+const HEADLESS = /headless/i
 
 function reset(g: Gate) {
   g.pending = undefined
@@ -97,10 +105,13 @@ async function check($: Api, g: Gate, round: number): Promise<void> {
   if (round === 0) $.ui.toast('正在整理记忆…')
   let refusal: string | undefined
   try {
-    const res = await $.session.compact(keep ? { instructions: keep } : {})
+    const res = g.headless
+      ? (await $.command.run({ command: 'compact', args: keep }), { skip: undefined })
+      : await $.session.compact(keep ? { instructions: keep } : {})
     if (res.skip === undefined) {
       $.ui.toast('记忆整理好了 ✓')
       reset(g)
+      g.lastRefusal = undefined
     } else {
       $.ui.toast(`这次没压缩：${res.skip}`)
       g.pending = undefined
@@ -112,6 +123,12 @@ async function check($: Api, g: Gate, round: number): Promise<void> {
     g.compacting = false
   }
   if (refusal === undefined) return
+  if (!g.headless && HEADLESS.test(refusal)) {
+    // Not a refusal to wait out: switch to the /compact command and go now.
+    g.headless = true
+    return check($, g, round === 0 ? 1 : round)
+  }
+  g.lastRefusal = refusal
   $.ui.log(`compact-key: compaction refused on try ${round + 1}: ${refusal}`, { to: 'debug' })
   if (schedule($, g, round + 1)) return
   // Out of tries for this pause; a pressed key waits for the next one.
@@ -120,9 +137,11 @@ async function check($: Api, g: Gate, round: number): Promise<void> {
 }
 
 export const register: Register = (on, options) => {
-  const g: Gate = { hinted: false, compacting: false, gaveUp: false }
+  const g: Gate = { hinted: false, compacting: false, gaveUp: false, headless: false }
 
   on('session.start', ($, e, next) => {
+    // No person at a REPL (`-p`, the SDK, a cloud session): compact by command.
+    g.headless = !e.isInteractive
     const tools = [
       {
         name: 'press',
@@ -172,6 +191,7 @@ export const register: Register = (on, options) => {
     } catch {
       /* keep the fallback text */
     }
+    if (g.lastRefusal) text += `（上次压缩被引擎拒绝：${g.lastRefusal}）`
     return { result: text }
   }).catch(($, e, next) => (next.called ? next(e) : { result: '现在读不到记忆用量。' }))
 
